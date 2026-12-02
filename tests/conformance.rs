@@ -96,15 +96,15 @@
 //! the module is the test's own fixture, walked on purpose so it conforms too.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{Duration, Local, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use ikigai_conformance::{rdf, Check, Fixture, Report, Suite};
 use ikigai_core::{
-    ArgRef, ArgSpec, Capability, Description, Endpoint, EndpointSpace, Error, Expiry, Fallback,
-    FixedClock, InputSource, Invocation, Iri, Kernel, ReprType, Representation, Request, Result,
-    Time, UriTemplate, Verb,
+    ArgRef, ArgSpec, Capability, Clock, Description, Endpoint, EndpointSpace, Error, Expiry,
+    Fallback, FixedClock, InputSource, Invocation, Iri, Kernel, ReprType, Representation, Request,
+    Result, Scope, Time, UriTemplate, Verb,
 };
 
 /// The default-week agenda's description id.
@@ -535,7 +535,17 @@ fn an_edit_needs_a_cut_and_a_cut_recomputes() {
 /// instant every relative window computed from that date stops being true.
 #[test]
 fn a_relative_period_expires_at_local_midnight() {
-    let agenda = Agenda::cacheable();
+    struct TestClock(AtomicU64);
+
+    impl Clock for TestClock {
+        fn now(&self) -> Time {
+            Time::from_millis(self.0.load(Ordering::SeqCst))
+        }
+    }
+
+    let clock = Arc::new(TestClock(AtomicU64::new(noon())));
+    let mut agenda = Agenda::new(OrgFile::new(true, None), None);
+    agenda.kernel = agenda.kernel.with_clock(clock.clone());
     let today = Local
         .timestamp_millis_opt(i64::try_from(noon()).expect("fits"))
         .single()
@@ -588,6 +598,50 @@ fn a_relative_period_expires_at_local_midnight() {
             .expiry,
         Expiry::Never
     );
+
+    let request = source(TODAY_IRI);
+    clock.0.store(deadline.as_millis() - 1, Ordering::SeqCst);
+    assert!(agenda.is_cached(&request));
+    assert_eq!(agenda.resolve(request.clone()).bytes, repr.bytes);
+
+    clock.0.store(deadline.as_millis() + 1, Ordering::SeqCst);
+    assert!(!agenda.is_cached(&request));
+    let after = agenda.text(request.clone());
+    let tomorrow = today + Duration::days(1);
+    assert!(after.starts_with(&format!("org agenda — {tomorrow}\n")));
+    assert!(agenda.is_cached(&request));
+    assert!(agenda.is_cached(&source(ABSOLUTE_IRI)));
+}
+
+#[test]
+fn a_pinned_today_is_cached_even_after_its_local_midnight() {
+    let pinned = noon();
+    // The kernel judges expiry a week after the pinned day's midnight.
+    let agenda = Agenda::new(OrgFile::new(true, None), Some(pinned + 7 * 86_400_000));
+    let scope = Scope::empty().with_named_at(
+        Iri::parse("urn:test:as-of").unwrap(),
+        Arc::new(EndpointSpace::new()),
+        Arc::new(FixedClock::at(pinned)),
+    );
+    let cap = Capability::root();
+    let request = source(TODAY_IRI);
+    let read = || {
+        futures::executor::block_on(agenda.kernel.issue_in(request.clone(), &cap, scope.clone()))
+            .unwrap()
+    };
+    let today = Local
+        .timestamp_millis_opt(i64::try_from(pinned).unwrap())
+        .single()
+        .unwrap()
+        .date_naive();
+
+    let first = read();
+    assert!(first
+        .bytes
+        .starts_with(format!("org agenda — {today}\n").as_bytes()));
+    assert_eq!(first.expiry, Expiry::Never);
+    assert!(agenda.kernel.is_cached_in(&request, &cap, &scope));
+    assert_eq!(read().bytes, first.bytes);
 }
 
 /// Without a kernel clock the date comes from the wall clock, and a relative

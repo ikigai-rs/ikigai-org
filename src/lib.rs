@@ -22,11 +22,10 @@
 //! space it is served from the cache until an edit cuts a file's thread; over a
 //! live one (the default `ikigai-fs` mount) it is live too — the effective
 //! expiry is the least cacheable part's. A relative period (`today`, `week`, a
-//! month name) is also a function of the date, which this crate reads from the
-//! KERNEL's clock ([`Invocation::now`]) so a fixed clock makes `today`
-//! deterministic — and such a result is cacheable only until the next local
-//! midnight (`Expiry::At`, evaluated against that same clock). A clockless
-//! kernel takes the date from the wall clock and caches nothing relative.
+//! month name) uses the corridor's pinned date when there is one, with no
+//! clock deadline. Otherwise it uses the kernel's operational clock and is
+//! cacheable until the next local midnight (`Expiry::At`, evaluated against
+//! that same clock). Without either clock, it uses the wall clock without caching.
 //! `tests/conformance.rs` pins all of it: the walk, the cut, the deadline.
 //!
 //! ## What is parsed (v1)
@@ -48,7 +47,7 @@
 
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone};
 use ikigai_core::{
-    ArgSpec, Description, Endpoint, EndpointSpace, Error, Exact, Invocation, Iri, ReprType,
+    ArgSpec, Description, Endpoint, EndpointSpace, Error, Exact, Expiry, Invocation, Iri, ReprType,
     Representation, Result, Time, UriTemplate, Verb,
 };
 use std::collections::HashSet;
@@ -142,7 +141,11 @@ fn parse_alerts(value: &str) -> Vec<u32> {
 
 // ---- period math (mirrors urn:personal:calendar's grammar) --------------------
 
-fn period_range(period: &str, today: NaiveDate) -> Result<(NaiveDate, NaiveDate, String)> {
+/// Ask for today's date only when the period actually depends on it.
+fn period_range(
+    period: &str,
+    today: impl FnOnce() -> NaiveDate,
+) -> Result<(NaiveDate, NaiveDate, String)> {
     let day = |d: NaiveDate| (d, d + Duration::days(1), format!("{d}"));
     let months = [
         "january",
@@ -159,9 +162,10 @@ fn period_range(period: &str, today: NaiveDate) -> Result<(NaiveDate, NaiveDate,
         "december",
     ];
     let range = match period {
-        "today" => day(today),
-        "tomorrow" => day(today + Duration::days(1)),
+        "today" => day(today()),
+        "tomorrow" => day(today() + Duration::days(1)),
         "week" => {
+            let today = today();
             let monday = today - Duration::days(today.weekday().num_days_from_monday() as i64);
             (
                 monday,
@@ -169,13 +173,18 @@ fn period_range(period: &str, today: NaiveDate) -> Result<(NaiveDate, NaiveDate,
                 format!("week of {monday}"),
             )
         }
-        "month" => month_range(today.year(), today.month()),
+        "month" => {
+            let today = today();
+            month_range(today.year(), today.month())
+        }
         "year" => {
+            let today = today();
             let jan1 = NaiveDate::from_ymd_opt(today.year(), 1, 1).expect("jan 1");
             let next = NaiveDate::from_ymd_opt(today.year() + 1, 1, 1).expect("jan 1");
             (jan1, next, format!("{}", today.year()))
         }
         name if months.contains(&name) => {
+            let today = today();
             let month = months.iter().position(|m| *m == name).expect("matched") as u32 + 1;
             month_range(today.year(), month)
         }
@@ -211,14 +220,6 @@ fn bad_period(period: &str) -> Error {
         "urn:org:agenda:{period}: unknown period — try today, tomorrow, week, month, year, \
          a month name, YYYY-MM, YYYY-MM-DD, or YYYY-MM-DD..YYYY-MM-DD"
     ))
-}
-
-/// Whether a period names its window RELATIVE to today (`today`, `week`, a bare
-/// month name — July of the current year) rather than by absolute dates
-/// (`YYYY-MM`, `YYYY-MM-DD`, `YYYY-MM-DD..YYYY-MM-DD`). A relative window moves
-/// at local midnight; an absolute one is a function of the org files alone.
-fn is_relative(period: &str) -> bool {
-    !(period.contains("..") || period.chars().next().is_some_and(|c| c.is_ascii_digit()))
 }
 
 /// The local calendar date at `now` (the kernel's clock, in the process's time
@@ -857,13 +858,23 @@ impl Endpoint for AgendaEndpoint {
             .get("period")
             .map(str::to_string)
             .unwrap_or_else(|| "week".to_string());
-        // "Today" is the KERNEL's clock when it has one — a replay harness or a
-        // test hands the kernel a fixed instant and `today` follows it. Only a
-        // clockless kernel falls back to the wall clock, and then nothing
-        // relative is cached (there is no clock to expire it against).
-        let clock_today = inv.now().and_then(local_date);
-        let today = clock_today.unwrap_or_else(|| Local::now().date_naive());
-        let (win_start, win_end, label) = period_range(&period, today)?;
+        // Absolute periods leave expiry to the file dependencies. Relative
+        // periods use a pinned date or the same clock the kernel uses to
+        // enforce the end of the local-day bucket.
+        let mut expiry = Expiry::Never;
+        let (win_start, win_end, label) = period_range(&period, || {
+            if let Some(pinned) = inv.pinned_now() {
+                if let Some(today) = local_date(pinned) {
+                    return today;
+                }
+            } else if let Some(today) = inv.operational_now().and_then(local_date) {
+                expiry = next_local_midnight(today).map_or(Expiry::Always, Expiry::At);
+                return today;
+            }
+            // Without a usable clock date, the wall-clock fallback stays live.
+            expiry = Expiry::Always;
+            Local::now().date_naive()
+        })?;
 
         let mut events = Vec::new();
         for file in &self.files {
@@ -908,24 +919,8 @@ impl Endpoint for AgendaEndpoint {
                 format_detail(&label, &events).into_bytes(),
             )
         };
-        // Cacheability. The org files were read through `inv.source`, so the
-        // kernel already carries their golden threads and their expiry into this
-        // result: over a cacheable file space the agenda is cached until a file's
-        // thread is cut; over a live one (the default `ikigai-fs` mount) the
-        // effective expiry is `Always` and nothing here changes that. What THIS
-        // endpoint adds is the clock's half: an absolute window is a function of
-        // the files alone, so it is marked cacheable outright; a relative window
-        // is also a function of today, so it is cacheable only until the next
-        // local midnight — `Expiry::At`, which the kernel evaluates against the
-        // same clock `today` came from, and declines to cache when it has none.
-        Ok(if is_relative(&period) {
-            match clock_today.and_then(next_local_midnight) {
-                Some(deadline) => repr.cacheable_until(deadline),
-                None => repr,
-            }
-        } else {
-            repr.cacheable()
-        })
+        // The kernel also folds in the files' expiry and golden threads.
+        Ok(repr.with_expiry(expiry))
     }
 
     fn name(&self) -> &str {
@@ -1539,21 +1534,30 @@ SCHEDULED: <2026-08-25 Tue 11:00-11:30>
     }
 
     #[test]
-    fn relative_periods_move_with_today_and_absolute_ones_do_not() {
+    fn only_relative_periods_read_today() {
         for relative in [
             "today", "tomorrow", "week", "month", "year", "july", "december",
         ] {
-            assert!(is_relative(relative), "{relative}");
+            let mut read_date = false;
+            period_range(relative, || {
+                read_date = true;
+                NaiveDate::from_ymd_opt(2026, 7, 2).unwrap()
+            })
+            .unwrap();
+            assert!(read_date, "{relative}");
         }
         for absolute in ["2026-07", "2026-07-02", "2026-07-01..2026-07-31"] {
-            assert!(!is_relative(absolute), "{absolute}");
+            period_range(absolute, || {
+                panic!("absolute period {absolute} read the date")
+            })
+            .unwrap();
         }
     }
 
     #[test]
     fn year_period_spans_the_calendar_year() {
         let today = NaiveDate::from_ymd_opt(2026, 7, 2).unwrap();
-        let (start, end, label) = period_range("year", today).unwrap();
+        let (start, end, label) = period_range("year", || today).unwrap();
         assert_eq!(start, NaiveDate::from_ymd_opt(2026, 1, 1).unwrap());
         assert_eq!(end, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap());
         assert_eq!(label, "2026");
@@ -1561,21 +1565,21 @@ SCHEDULED: <2026-08-25 Tue 11:00-11:30>
 
     #[test]
     fn range_periods_are_end_inclusive() {
-        let today = NaiveDate::from_ymd_opt(2026, 7, 2).unwrap();
-        let (start, end, label) = period_range("2026-07-01..2026-12-31", today).unwrap();
+        let no_clock = || panic!("absolute range read the date");
+        let (start, end, label) = period_range("2026-07-01..2026-12-31", no_clock).unwrap();
         assert_eq!(label, "2026-07-01..2026-12-31");
         assert_eq!(end - start, chrono::Duration::days(184));
-        assert!(period_range("2026-12-31..2026-07-01", today).is_err());
+        assert!(period_range("2026-12-31..2026-07-01", no_clock).is_err());
     }
 
     #[test]
     fn period_grammar_mirrors_the_calendar() {
         let today = NaiveDate::from_ymd_opt(2026, 7, 2).unwrap();
-        assert!(period_range("week", today)
+        assert!(period_range("week", || today)
             .unwrap()
             .2
             .contains("2026-06-29"));
-        assert_eq!(period_range("month", today).unwrap().2, "2026-07");
-        assert!(period_range("fortnight", today).is_err());
+        assert_eq!(period_range("month", || today).unwrap().2, "2026-07");
+        assert!(period_range("fortnight", || panic!("invalid period read the date")).is_err());
     }
 }

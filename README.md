@@ -36,8 +36,10 @@ Caching follows the files and the clock. An absolute period (`YYYY-MM`,
 under their golden threads whenever the host's file space is cacheable (an edit
 that cuts a file's thread recomputes it; over a live file space it is live too).
 A relative period (`today`, `week`, a month name) also depends on the date,
-which comes from the **kernel's clock** — so it is cached only until the next
-local midnight, and not at all on a clockless kernel.
+which comes from the pinned instant in a temporal corridor, with no clock
+deadline. Outside a corridor it comes from the kernel's clock and is cached
+only until the next local midnight. With neither clock, the agenda uses the
+wall clock and does not cache relative periods.
 
 Event identity: an org `:ID:` property wins; otherwise a stable FNV-1a of
 `title|timestamp`, with repeater occurrences date-suffixed (`…-2026-07-03`).
