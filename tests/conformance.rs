@@ -1,6 +1,5 @@
-//! The module recipe as one test: `ikigai-conformance` walks the two endpoints
-//! [`ikigai_org::space`] binds — `org-agenda` at `urn:org:agenda` and
-//! `org-agenda-period` at `urn:org:agenda:{period}` — and reports every violation at once.
+//! `ikigai-conformance` walks the agenda and structural endpoints that
+//! [`ikigai_org::space`] binds and reports every violation at once.
 //!
 //! ## The fixture is a file space, because the agenda reads through the kernel
 //!
@@ -69,15 +68,8 @@
 //! which instance it passed in. Every walk declares it with
 //! `Suite::host_named_space`, and `SPACE-NAME` holds it to claiming no name.
 //!
-//! ## REQUIRED runs and has nothing to drop
-//!
-//! Conformance 0.8.0's `REQUIRED` (unchanged through 0.10.0) drops each required BY-VALUE input without a
-//! default and expects a typed refusal. Here there is none: `period` and the
-//! fixture's `path` are template bindings, `as` carries a default (which makes it
-//! optional), and `q` is optional. So the check is vacuous for this crate, not
-//! passed, and [`required_has_nothing_to_drop`] says so in a way that goes red
-//! the day an action gains such an input, which is when `REQUIRED` starts to hold
-//! something and that test should go.
+//! `REQUIRED` drops the lift's required `src`. The agendas and file have no
+//! required by-value inputs, which [`required_has_nothing_to_drop`] pins.
 //!
 //! ## BODIES compares, BODY-INPUTS has nothing to probe
 //!
@@ -90,8 +82,8 @@
 //! `reads_body`, and no argument here is: the agenda reads its files through
 //! `inv.source`, not `content_body`. So no content store is wired.
 //!
-//! No opt-outs, no module namespace (the Turtle face uses `ical:` and three
-//! `ik:` terms `ikigai-vocab` defines), NAMES runs (both agenda ids are kebab-case).
+//! No opt-outs. The lift uses the module vocabulary. The agenda uses `ical:` and
+//! three `ik:` terms that `ikigai-vocab` defines.
 //! No `Suite::own`: this is not a composing host, and the one endpoint beside
 //! the module is the test's own fixture, walked on purpose so it conforms too.
 
@@ -106,6 +98,7 @@ use ikigai_core::{
     Fallback, FixedClock, InputSource, Invocation, Iri, Kernel, ReprType, Representation, Request,
     Result, Scope, Time, UriTemplate, Verb,
 };
+use ikigai_org::lift::{LIFT_ID, VOCABULARY, VOCABULARY_ID};
 
 /// The default-week agenda's description id.
 const AGENDA: &str = "org-agenda";
@@ -319,22 +312,19 @@ fn suite(agenda: &Agenda) -> Suite {
         .body_space(agenda.root.clone())
         .fixture(Fixture::new(ORGFILE, Verb::Source).binding("path", FILE))
         .fixture(Fixture::new(AGENDA_PERIOD, Verb::Source).binding("period", ABSOLUTE))
+        .fixture(Fixture::new(LIFT_ID, Verb::Source).arg("src", FILE_IRI))
+        .vocabulary(VOCABULARY)
+        .pure(VOCABULARY_ID)
         .host_named_space("ikigai_org::space(files)", agenda.org.clone())
 }
 
-/// The walk saw the agenda and the fixture, three actions (the agenda's two
-/// entries, the file's one), and skipped no checks, including `DATATYPES`
-/// and `FAILURES` (enabled by default in 0.11.0). A second endpoint bound by
-/// `space()` without a line here would be held to a weaker standard.
+/// The walk saw the agenda, lift, vocabulary, and fixture and skipped no checks.
 fn assert_shape(report: &Report) {
     assert_eq!(
-        report.endpoints, 3,
-        "two agenda doors + the fixture file: {report}"
+        report.endpoints, 5,
+        "two agenda doors, two structural doors, and the fixture file: {report}"
     );
-    assert_eq!(
-        report.actions, 3,
-        "Source at urn:org:agenda, at urn:org:agenda:{{period}}, and on the file: {report}"
-    );
+    assert_eq!(report.actions, 5, "one Source per endpoint: {report}");
     assert_eq!(
         report.checks.skipped().collect::<Vec<_>>(),
         Vec::<Check>::new(),
@@ -357,6 +347,7 @@ fn conforms() {
     let report = suite(&agenda)
         .cacheable(AGENDA)
         .cacheable(AGENDA_PERIOD)
+        .cacheable(LIFT_ID)
         .cacheable(ORGFILE)
         .run_blocking(&agenda.kernel);
     // Printed even when clean (`--nocapture`): the report is the record.
@@ -384,21 +375,13 @@ fn conforms() {
         "{report}"
     );
 
-    // The footprint: the file was read under root once (the cache probe's first
-    // resolution; its second was the hit) and once under ENFORCED's no-grants
-    // capability (a different cache key). Both agenda entries — each resolved
-    // twice under root and once under no grants — hit the cached file every
-    // time. Six agenda resolutions, zero file reads: that is the golden thread
-    // working, and this number is what changes if it stops. Conformance 0.9.0's
-    // RECOMPUTE cuts the declared threads and re-resolves 24 times per action
-    // (it recomputes on purpose), which adds 52 reads: 2 + 52 = 54.
-    // Conformance 0.12.1's BODIES keeps the baseline authority for bounded
-    // requests. It adds the file's two direct calls and one file re-read after
-    // cutting the cached file before the bounded probe: 54 + 3 = 57.
+    // The file's initial resolutions and the conformance probes read it 83
+    // times. The lift adds 26 reads to the agenda-only walk: RECOMPUTE cuts
+    // its dependencies and BODIES compares materialized and streamed answers.
     assert_eq!(
         agenda.file.reads(),
-        57,
-        "2 reads from the cache and ENFORCED probes (one under root, one under no grants), 52 from RECOMPUTE's deliberate cuts, and 3 from BODIES' direct calls and bounded requests"
+        83,
+        "file reads across the full conformance walk"
     );
 }
 

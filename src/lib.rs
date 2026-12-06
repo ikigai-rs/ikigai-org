@@ -52,6 +52,7 @@ use ikigai_core::{
 };
 use std::collections::HashSet;
 
+pub mod lift;
 pub mod todo;
 pub use todo::{todo_entries, todo_space, TodoEntry, TodoFile};
 
@@ -964,10 +965,10 @@ impl Endpoint for AgendaEndpoint {
     }
 }
 
-/// Mount the agenda: `urn:org:agenda` and `urn:org:agenda:{period}`, reading
-/// the given org-file resources through the kernel.
+/// Mount the agenda, structural lift, and structural vocabulary. The agenda reads
+/// the given org-file resources through the kernel. The lift takes its own `src`.
 pub fn space(files: Vec<String>) -> EndpointSpace {
-    EndpointSpace::new()
+    lift::lift_space()
         .bind(
             Exact::new("urn:org:agenda"),
             AgendaEndpoint {
