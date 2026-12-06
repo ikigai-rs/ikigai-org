@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use ikigai_core::Result;
 
 use super::graph::{escape, Graph};
-use super::{invalid, MAX_DEPTH};
+use super::{invalid, MAX_DEPTH, MAX_SOURCE_LINES};
 use crate::todo::{keyword_line, tag_group};
 
 mod inline;
@@ -34,11 +34,19 @@ fn lines(source: &str) -> impl Iterator<Item = Line<'_>> {
         };
         let after = byte + content + width;
         let end = start + rest[..content].chars().count() + width;
+        let text = &rest[..content];
+        // Strip the mark from syntax, while keeping coordinates in the source.
+        let syntax = if byte == 0 {
+            text.strip_prefix('\u{feff}').unwrap_or(text)
+        } else {
+            text
+        };
+        let skipped = text.len() - syntax.len();
         let line = Line {
-            text: &rest[..content],
+            text: syntax,
             number: 0,
-            byte,
-            start,
+            byte: byte + skipped,
+            start: start + usize::from(skipped > 0),
             end,
             after,
         };
@@ -129,6 +137,7 @@ enum Kind<'a> {
     End,
     Blank,
     Item(Item<'a>),
+    Comment,
     Text,
 }
 
@@ -152,6 +161,13 @@ fn lex(source: &str) -> impl Iterator<Item = (Line<'_>, Kind<'_>)> {
             Kind::Begin(name)
         } else if trimmed.is_empty() {
             Kind::Blank
+        } else if line
+            .text
+            .trim_start()
+            .strip_prefix('#')
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with([' ', '\t']))
+        {
+            Kind::Comment
         } else if let Some(item) = list_item(line.text) {
             Kind::Item(item)
         } else {
@@ -169,6 +185,12 @@ fn preflight(source: &str) -> Result<()> {
     let mut level = 0;
     let mut blank = false;
     for (line, kind) in lex(source) {
+        if line.number > MAX_SOURCE_LINES {
+            return Err(invalid(
+                "src",
+                format!("Org source exceeds {MAX_SOURCE_LINES} lines"),
+            ));
+        }
         match kind {
             Kind::Heading((n, _)) => {
                 level = n;
@@ -181,7 +203,7 @@ fn preflight(source: &str) -> Result<()> {
                 indents.push(item.indent);
             }
             Kind::Blank if blank => indents.clear(),
-            Kind::Text | Kind::Begin(_) => {
+            Kind::Text | Kind::Comment | Kind::Begin(_) => {
                 while indents.last().is_some_and(|&i| i >= indentation(line.text)) {
                     indents.pop();
                 }
@@ -241,12 +263,10 @@ fn priority(text: &str) -> (Option<&str>, &str) {
     let Some((cookie, rest)) = text.strip_prefix("[#").and_then(|s| s.split_once(']')) else {
         return (None, text);
     };
-    if cookie.is_empty()
-        || !cookie
-            .bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
-        || !(rest.is_empty() || rest.starts_with(char::is_whitespace))
-    {
+    let letter = matches!(cookie.as_bytes(), [b'A'..=b'Z']);
+    let number =
+        cookie.bytes().all(|b| b.is_ascii_digit()) && cookie.parse::<u8>().is_ok_and(|n| n <= 64);
+    if !(letter || number) || !(rest.is_empty() || rest.starts_with(char::is_whitespace)) {
         (None, text)
     } else {
         (Some(cookie), rest.trim_start())
@@ -387,7 +407,6 @@ fn explicit_id<'a>(rows: &[(Line<'a>, Kind<'a>)]) -> Option<(&'static str, &'a s
 fn is_paragraph(line: Line<'_>, kind: Kind<'_>) -> bool {
     matches!(kind, Kind::Text)
         && keyword(line.text).is_none()
-        && !line.text.trim_start().starts_with("# ")
         && !line.text.trim().eq_ignore_ascii_case(":PROPERTIES:")
 }
 
@@ -470,7 +489,7 @@ pub(super) fn lift(source: &str, document: &str, media: &str) -> Result<Vec<u8>>
             if duplicate_id {
                 graph.text(
                     &iri,
-                    "headingError",
+                    "addressError",
                     "The heading repeats an ID or CUSTOM_ID. Its position is used instead.",
                 )?;
             }
@@ -496,13 +515,7 @@ pub(super) fn lift(source: &str, document: &str, media: &str) -> Result<Vec<u8>>
             if let Some(priority) = head.priority {
                 graph.text(&iri, "priority", priority)?;
             }
-            inline::content(
-                &mut graph,
-                &iri,
-                &path,
-                head.title,
-                &rows[at + 1..after_planning],
-            )?;
+            inline::content(&mut graph, &iri, &path, head.title, None)?;
             let mut seen = HashSet::new();
             for (tag, inherited) in head.tags.iter().map(|tag| (*tag, false)).chain(
                 sections
@@ -521,6 +534,12 @@ pub(super) fn lift(source: &str, document: &str, media: &str) -> Result<Vec<u8>>
                 }
             }
             let mut frame = Frame::new(iri, position);
+            for &(planning, _) in &rows[at + 1..after_planning] {
+                let path = frame.child();
+                let iri = block(&mut graph, &path, "Planning", &frame.iri, Some(&frame.iri))?;
+                span(&mut graph, &iri, planning, planning)?;
+                inline::content(&mut graph, &iri, &path, planning.text, Some(&frame.iri))?;
+            }
             at = after_planning;
             if let Some(end) = end_drawer {
                 let path = frame.child();
@@ -579,17 +598,25 @@ pub(super) fn lift(source: &str, document: &str, media: &str) -> Result<Vec<u8>>
                 let body_start = line.byte + line.text.len() - item.body.len();
                 let body = &source[body_start..last.byte + last.text.len()];
                 let mut body = body;
-                for (cookie, checked) in [("[ ]", false), ("[X]", true), ("[x]", true)] {
+                for (cookie, state, checked) in [
+                    ("[ ]", "unchecked", Some(false)),
+                    ("[X]", "checked", Some(true)),
+                    ("[x]", "checked", Some(true)),
+                    ("[-]", "partial", None),
+                ] {
                     if let Some(rest) = body
                         .strip_prefix(cookie)
                         .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
                     {
-                        graph.boolean(&iri, "checked", checked)?;
+                        if let Some(checked) = checked {
+                            graph.boolean(&iri, "checked", checked)?;
+                        }
+                        graph.text(&iri, "checkboxState", state)?;
                         body = rest.trim_start();
                         break;
                     }
                 }
-                inline::content(&mut graph, &iri, &path, body, &[])?;
+                inline::content(&mut graph, &iri, &path, body, None)?;
                 lists.push(ListFrame {
                     indent,
                     block: Frame::new(iri, path),
@@ -616,6 +643,24 @@ pub(super) fn lift(source: &str, document: &str, media: &str) -> Result<Vec<u8>>
                 span(&mut graph, &iri, line, last)?;
                 graph.text(&iri, "name", name)?;
                 graph.text(&iri, "raw", &source[line.byte..last.after])?;
+                if !matches!(rows[end].1, Kind::End) {
+                    graph.text(
+                        &iri,
+                        "blockError",
+                        "No matching #+END_ line before the next heading or end of file.",
+                    )?;
+                }
+            }
+            Kind::Comment => {
+                let iri = block(
+                    &mut graph,
+                    &parent.child(),
+                    "Comment",
+                    &parent.iri,
+                    section_iri,
+                )?;
+                span(&mut graph, &iri, line, line)?;
+                graph.text(&iri, "raw", line.text)?;
             }
             Kind::Text => {
                 if let Some((key, value)) = keyword(line.text) {
@@ -629,7 +674,7 @@ pub(super) fn lift(source: &str, document: &str, media: &str) -> Result<Vec<u8>>
                     let path = parent.child();
                     end = drawer_last;
                     drawer(&mut graph, &path, &parent.iri, section_iri, &rows[at..=end])?;
-                } else if !line.text.trim_start().starts_with("# ") {
+                } else {
                     while rows.get(end + 1).is_some_and(|&(next, kind)| {
                         is_paragraph(next, kind)
                             && lists
@@ -652,7 +697,7 @@ pub(super) fn lift(source: &str, document: &str, media: &str) -> Result<Vec<u8>>
                         &iri,
                         &path,
                         &source[line.byte..last.byte + last.text.len()],
-                        &[],
+                        None,
                     )?;
                 }
             }

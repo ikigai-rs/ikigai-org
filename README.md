@@ -75,8 +75,9 @@ opt-outs, and pins the round trip, the conflicts and the capabilities by hand.
 ## Document structure
 
 `urn:org:lift` lifts an Org file into RDF without assigning domain meaning. Mount it
-with `ikigai_org::space(files)`, or mount just the lift and vocabulary with
-`ikigai_org::lift::lift_space()`.
+and its vocabulary with `ikigai_org::lift::lift_space()`. Hosts can compose that
+space with the agenda and TODO spaces. `ikigai_org::space(files)` still mounts
+only the agenda.
 
 ```text
 source urn:org:lift src=urn:orgfile:projects.org
@@ -94,31 +95,51 @@ serves the `org:` terms as Turtle. These are structural faces only. Pass the gra
 to a separate mapping to interpret what a document is about.
 
 The graph includes text before the first heading, `#+KEY: value` lines, heading
-sections, paragraphs, nested list items, links, and property drawers. It marks
+sections, paragraphs, comment and planning lines, nested list items, links, and
+property drawers. It marks
 ancestor and `FILETAGS` tags as inherited unless the heading itself carries that
-tag. It preserves TODO keywords and priority cookies. A heading's planning
+tag. It preserves TODO keywords, priority cookies, and all three checkbox states,
+including a partial checkbox (`[-]`). A heading's planning
 timestamps and plain timestamps in text are `xsd:date` or local `xsd:dateTime`
 literals. The graph preserves the written timestamps and any explicit range
 without expanding repeaters, assigning time zones, or interpreting the dates.
-Delimited blocks preserve their source. Bracket links and angle links retain
+An unreadable date or time keeps its original text and a `timestampError`
+instead of a typed value. Planning lines keep trailing text and their own ranges.
+Delimited blocks preserve their source. An unescaped heading line ends a block
+and starts a section. Write `,*` for a literal leading star in a source block.
+A block without a matching end line has a `blockError`. Bracket links and angle links retain
 their targets without resolving them. An unlabeled link uses its target as
 its text. Common plain links are recognized as well.
 
 Every node has an IRI. A heading uses the first nonempty `ID` in the drawer
 directly after its heading or planning lines, falling back to `CUSTOM_ID`.
 Distinct Org files never share node IRIs. A repeated explicit address gets a
-position-based IRI and a diagnostic rather than merging two headings. Other
+position-based IRI and an `addressError` rather than merging two headings. Other
 nodes use their positions, so inserting an earlier sibling can change their
 IRIs. `startChar` and `endChar` are zero-based Unicode scalar offsets into the
 original file, with the end exclusive and the line ending included, if present.
+An initial UTF-8 byte order mark counts as one character but is not Org syntax.
 A heading's range covers its title line, not its entire section. A list item's
 range also covers its nested content. A heading-like line with stars but no
 following space is retained with a `headingError`, its original text, and its
 range.
 
-The lift refuses a source over 1 MiB, nesting over 64 (heading level plus list
-nesting), a graph over 25,000 nodes, or a serialized answer over 32 MiB. It checks
-nesting iteratively before parsing and never returns a partial graph.
+The lift refuses a source over 1 MiB or 65,536 lines, nesting over 64 (heading
+level plus list nesting), a graph over 25,000 nodes, or a serialized answer over
+32 MiB. It checks lines and nesting iteratively before collecting parser rows
+and never returns a partial graph.
+
+The answer can hit its limit before the source does. The
+`ordinary_files_hit_the_serialized_size_limit_before_other_bounds` test uses
+`urn:orgfile:teams/projects.org` and 336-byte entries with a TODO heading, tag,
+scheduled date, two drawer properties, a linked paragraph, and two checkboxes.
+For that sample, one more entry than shown below exceeds the answer limit on
+each face. Different source IRIs and content change these thresholds.
+
+| Face | Largest sample (entries) | Source bytes | Answer bytes |
+| --- | ---: | ---: | ---: |
+| N-Quads | 1,676 | 563,136 | 33,551,304 |
+| TriG | 2,011 | 675,696 | 33,551,889 |
 
 ## TODO entries
 

@@ -2,13 +2,14 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use ikigai_conformance::rdf;
+use ikigai_conformance::{rdf, Check, Fixture, Suite};
 use ikigai_core::{
     ArgRef, Capability, Description, EndpointSpace, Error, Exact, Expiry, Fallback, FnEndpoint,
     Invocation, Iri, Kernel, ReprType, Representation, Request, Result, Verb,
 };
 use ikigai_org::lift::{
-    LIFT_IRI, MAX_DEPTH, MAX_NODES, MAX_SOURCE_BYTES, NQUADS, NS, TRIG, VOCABULARY_IRI,
+    lift_space, LIFT_ID, LIFT_IRI, MAX_DEPTH, MAX_NODES, MAX_SOURCE_BYTES, NQUADS, NS, TRIG,
+    VOCABULARY, VOCABULARY_ID, VOCABULARY_IRI,
 };
 use oxrdf::{GraphNameRef, NamedNodeRef, NamedOrBlankNode, Quad, Term};
 use oxttl::{NQuadsParser, TriGParser};
@@ -79,7 +80,7 @@ fn file_description() -> Description {
 
 fn compose(file: EndpointSpace) -> Kernel {
     Kernel::new(Arc::new(Fallback::new(vec![
-        Arc::new(ikigai_org::space(vec![])),
+        Arc::new(lift_space()),
         Arc::new(file),
     ])))
 }
@@ -103,7 +104,7 @@ fn lift(kernel: &Kernel, src: &str, face: &str) -> Result<Representation> {
 }
 
 #[test]
-fn the_org_space_lifts_a_document() {
+fn the_lift_space_lifts_a_document() {
     let result = issue(
         &fixture(DOC, "* Heading\n"),
         request(LIFT_IRI, &[("src", DOC)]),
@@ -193,14 +194,15 @@ fn node<'a>(qs: &'a HashSet<Quad>, class: &str, key: &str, expected: &str) -> &'
 }
 
 fn passage(qs: &HashSet<Quad>, subject: &NamedOrBlankNode) -> String {
-    let start = text(qs, subject, "startChar").parse::<usize>().unwrap();
-    let end = text(qs, subject, "endChar").parse::<usize>().unwrap();
-    FIXTURE.chars().skip(start).take(end - start).collect()
+    cut(FIXTURE, qs, subject)
 }
 
 #[test]
 fn both_faces_are_the_same_deterministic_named_graph_with_defined_terms() {
-    let kernel = fixture(DOC, FIXTURE);
+    let source = format!(
+        "{FIXTURE}# Comment\n- [-] Partial\n* Duplicate address\nDEADLINE: <2026-02-30 Mon>\n:PROPERTIES:\n:ID: abc/é\n:END:\n#+BEGIN_SRC org\n"
+    );
+    let kernel = fixture(DOC, source);
     let nquads = lift(&kernel, DOC, NQUADS).unwrap();
     let trig = lift(&kernel, DOC, TRIG).unwrap();
     // The fixture is live, so these calls actually recompute.
@@ -309,6 +311,7 @@ fn the_graph_preserves_org_structure_and_source_locations() {
     assert_eq!(text(&qs, property, "parent"), drawer_iri);
     assert!(passage(&qs, drawer).starts_with(":PROPERTIES:\r\n:ID: abc/é"));
 
+    let planning = node(&qs, "Planning", "parent", parent_iri.as_str());
     for (kind, lexical, datatype, active) in [
         ("scheduled", "2026-12-07T09:15:00", "dateTime", "true"),
         ("deadline", "2026-12-08", "date", "true"),
@@ -319,8 +322,11 @@ fn the_graph_preserves_org_structure_and_source_locations() {
         typed(&qs, stamp, "active", active, "boolean");
         assert_eq!(
             format!("<{}>", text(&qs, stamp, "block")),
-            parent.to_string()
+            planning.to_string()
         );
+        assert!(qs.iter().any(|q| q.subject == *parent
+            && q.predicate.as_str() == format!("{NS}timestamp")
+            && format!("<{}>", value(&q.object)) == stamp.to_string()));
     }
     let date = node(&qs, "Timestamp", "raw", "[2026-12-04 Fri]");
     assert_eq!(text(&qs, date, "kind"), "plain");
@@ -389,7 +395,10 @@ fn explicit_addresses_survive_moves_and_duplicate_ids_do_not_alias() {
     assert_eq!(node(&a, "Heading", "text", "Original"), original);
     let copy = node(&b, "Heading", "text", "Copy");
     assert_ne!(copy, original);
-    assert!(text(&b, copy, "headingError").contains("repeats an ID"));
+    assert!(text(&b, copy, "addressError").contains("repeats an ID"));
+    assert!(!b
+        .iter()
+        .any(|q| q.subject == *copy && q.predicate.as_str() == format!("{NS}headingError")));
     let c = quads(
         &lift(
             &fixture("urn:test:different", head),
@@ -565,4 +574,265 @@ fn angle_and_plain_links_leave_prose_punctuation_and_rdf_escapes_round_trip() {
     ] {
         assert_eq!(text(&qs, node(&qs, "Link", "href", href), "text"), href);
     }
+}
+
+#[test]
+fn agenda_mount_does_not_bind_structure() {
+    let kernel = Kernel::new(Arc::new(ikigai_org::space(vec![])));
+    for iri in [LIFT_IRI, VOCABULARY_IRI] {
+        let result = issue(&kernel, request(iri, &[]), &Capability::root());
+        assert!(matches!(result, Err(Error::Unresolved(i)) if i.as_str() == iri));
+    }
+}
+
+fn cut(source: &str, qs: &HashSet<Quad>, block: &NamedOrBlankNode) -> String {
+    let start = text(qs, block, "startChar").parse::<usize>().unwrap();
+    let end = text(qs, block, "endChar").parse::<usize>().unwrap();
+    source.chars().skip(start).take(end - start).collect()
+}
+
+#[test]
+fn a_bom_before_a_heading_does_not_hide_it() {
+    let source = "\u{feff}* First 🦀 :tag:\r\nbody\n* Second\n";
+    let qs = quads(&lift(&fixture(DOC, source), DOC, NQUADS).unwrap());
+    let first = node(&qs, "Heading", "text", "First 🦀");
+    node(&qs, "Tag", "name", "tag");
+    assert_eq!(text(&qs, first, "startChar"), "1");
+    assert_eq!(cut(source, &qs, first), "* First 🦀 :tag:\r\n");
+    let second = node(&qs, "Heading", "text", "Second");
+    assert_eq!(cut(source, &qs, second), "* Second\n");
+}
+
+#[test]
+fn a_bom_before_a_todo_keyword_does_not_hide_it() {
+    let source = "\u{feff}#+TODO: NEXT(n) | DONE(d)\n* NEXT First\n";
+    let qs = quads(&lift(&fixture(DOC, source), DOC, NQUADS).unwrap());
+    let keyword = node(&qs, "Keyword", "key", "TODO");
+    assert_eq!(cut(source, &qs, keyword), "#+TODO: NEXT(n) | DONE(d)\n");
+    let first = node(&qs, "Heading", "text", "First");
+    assert_eq!(text(&qs, first, "todoState"), "NEXT");
+}
+
+const ORDINARY_DOC: &str = "urn:orgfile:teams/projects.org";
+const ORDINARY_ENTRY: &str = concat!(
+    "* TODO Review project XXXX progress with the team :work:\n",
+    "SCHEDULED: <2026-12-07 Mon>\n",
+    ":PROPERTIES:\n",
+    ":ID: project-XXXX\n",
+    ":Owner: Project team\n",
+    ":END:\n",
+    "The weekly [[https://example.test/projects/XXXX][project brief]] has context. Bring a short update and flag any decisions that still need an owner.\n",
+    "- [X] Read the brief\n",
+    "- [ ] Share the update\n",
+    "\n",
+);
+
+fn ordinary_source(entries: usize) -> String {
+    (0..entries)
+        .map(|i| ORDINARY_ENTRY.replace("XXXX", &format!("{i:04}")))
+        .collect()
+}
+
+#[test]
+fn ordinary_files_hit_the_serialized_size_limit_before_other_bounds() {
+    use ikigai_org::lift::MAX_GRAPH_BYTES;
+
+    // One document node and eleven nodes per entry in this sample.
+    for (face, entries) in [(NQUADS, 1676), (TRIG, 2011)] {
+        let source = ordinary_source(entries);
+        let answer = lift(&fixture(ORDINARY_DOC, &source), ORDINARY_DOC, face).unwrap();
+        assert!(answer.bytes.len() <= MAX_GRAPH_BYTES);
+        println!(
+            "{face}: {entries} entries, {} source bytes, {} answer bytes",
+            source.len(),
+            answer.bytes.len()
+        );
+
+        let next = ordinary_source(entries + 1);
+        assert!(next.len() < MAX_SOURCE_BYTES);
+        let nodes = 1 + 11 * (entries + 1);
+        assert!(nodes < MAX_NODES);
+        let error = match lift(&fixture(ORDINARY_DOC, &next), ORDINARY_DOC, face) {
+            Ok(answer) => panic!(
+                "{face} returned {} bytes instead of refusing",
+                answer.bytes.len()
+            ),
+            Err(error) => error,
+        };
+        assert_invalid(error, "src", "serialized graph bytes");
+    }
+}
+
+#[test]
+fn lift_conforms_independently_of_agenda_and_todo() {
+    let structure = Arc::new(lift_space());
+    let source = file(DOC, file_description(), |_| {
+        Ok(
+            Representation::new(ReprType::new("text/plain"), FIXTURE.as_bytes().to_vec())
+                .cacheable(),
+        )
+    });
+    let root = Arc::new(Fallback::new(vec![structure.clone(), Arc::new(source)]));
+    let kernel = Kernel::new(root.clone());
+    let report = Suite::new()
+        .own_all([LIFT_ID, VOCABULARY_ID])
+        .body_space(root)
+        .fixture(Fixture::new(LIFT_ID, Verb::Source).arg("src", DOC))
+        .vocabulary(VOCABULARY)
+        .pure(VOCABULARY_ID)
+        .cacheable(LIFT_ID)
+        .host_named_space("ikigai_org::lift::lift_space()", structure)
+        .run_blocking(&kernel);
+    assert!(report.is_clean(), "{report}");
+    assert_eq!(&*report.walked, [LIFT_ID, VOCABULARY_ID], "{report}");
+    assert_eq!(
+        report.checks.skipped().collect::<Vec<_>>(),
+        Vec::<Check>::new(),
+        "{report}"
+    );
+}
+
+#[test]
+fn planning_preserves_text_ranges_and_unreadable_timestamps() {
+    let source = concat!(
+        "* Heading\r\n",
+        "SCHEDULED: <2026-01-01 Thu> trailing note text\r\n",
+        "DEADLINE: <2026-02-30 Mon>\n",
+        "\n",
+        "Bad time <2026-12-07 Mon 25:00> and bad range <2026-12-07 Mon 09:00-25:00>.\n",
+        "Bad end date <2026-12-07 Mon>--<2026-12-32 Thu>.\n",
+        "Good repeater <2026-12-07 Mon 09:00 +1w -2d>.\n",
+    );
+    let qs = quads(&lift(&fixture(DOC, source), DOC, NQUADS).unwrap());
+    let planning = node(
+        &qs,
+        "Planning",
+        "raw",
+        "SCHEDULED: <2026-01-01 Thu> trailing note text",
+    );
+    assert!(text(&qs, planning, "text").ends_with("trailing note text"));
+    assert_eq!(
+        cut(source, &qs, planning),
+        "SCHEDULED: <2026-01-01 Thu> trailing note text\r\n"
+    );
+    for (raw, kind, error) in [
+        ("<2026-02-30 Mon>", "deadline", "date"),
+        ("<2026-12-07 Mon 25:00>", "plain", "time"),
+        ("<2026-12-07 Mon 09:00-25:00>", "plain", "time"),
+        ("<2026-12-07 Mon>--<2026-12-32 Thu>", "plain", "date"),
+    ] {
+        let stamp = node(&qs, "Timestamp", "raw", raw);
+        assert_eq!(text(&qs, stamp, "kind"), kind);
+        assert!(text(&qs, stamp, "timestampError").contains(error));
+        assert!(!qs
+            .iter()
+            .any(|q| q.subject == *stamp && q.predicate.as_str() == format!("{NS}value")));
+    }
+    let good = node(&qs, "Timestamp", "raw", "<2026-12-07 Mon 09:00 +1w -2d>");
+    typed(&qs, good, "value", "2026-12-07T09:00:00", "dateTime");
+}
+
+#[test]
+fn an_unescaped_heading_ends_a_delimited_block() {
+    let source =
+        "#+BEGIN_SRC org\n,* escaped\n* New heading\nbody\n#+BEGIN_EXAMPLE\nunterminated at EOF";
+    let qs = quads(&lift(&fixture(DOC, source), DOC, TRIG).unwrap());
+    for (name, raw) in [
+        ("SRC", "#+BEGIN_SRC org\n,* escaped\n"),
+        ("EXAMPLE", "#+BEGIN_EXAMPLE\nunterminated at EOF"),
+    ] {
+        let b = node(&qs, "DelimitedBlock", "name", name);
+        assert_eq!(cut(source, &qs, b), raw);
+        assert_eq!(text(&qs, b, "raw"), raw);
+    }
+    let heading = node(&qs, "Heading", "text", "New heading");
+    assert_eq!(cut(source, &qs, heading), "* New heading\n");
+    assert_eq!(qs.iter().filter(|q| belongs(q, "Heading")).count(), 1);
+}
+
+#[test]
+fn all_nonblank_source_characters_are_covered_by_block_ranges() {
+    let source = concat!(
+        "# Comment 🦀\r\n",
+        "#+TITLE: Test\n",
+        "before the heading\n\n",
+        "* Heading :tag:\n",
+        "SCHEDULED: <2026-01-01 Thu> with a note\n",
+        ":PROPERTIES:\n:ID: test\n:END:\n",
+        "- item with [[target][label]]\n  # nested comment\n  continued\n",
+        "  - nested item\n",
+        "#+BEGIN_SRC org\nraw\n",
+        "** Nested heading\n",
+        "DEADLINE: <2026-02-30 Mon>\n",
+        "#+BEGIN_EXAMPLE\nraw at the end",
+    );
+    let qs = quads(&lift(&fixture(DOC, source), DOC, NQUADS).unwrap());
+    let chars: Vec<_> = source.chars().collect();
+    let mut covered = vec![false; chars.len()];
+    for q in qs
+        .iter()
+        .filter(|q| q.predicate.as_str() == format!("{NS}startChar"))
+    {
+        let start = value(&q.object).parse::<usize>().unwrap();
+        let end = text(&qs, &q.subject, "endChar").parse::<usize>().unwrap();
+        assert!(start < end);
+        covered[start..end].fill(true);
+    }
+    for (offset, (&c, covered)) in chars.iter().zip(covered).enumerate() {
+        assert!(
+            covered || c.is_whitespace(),
+            "uncovered character {c:?} at {offset}"
+        );
+    }
+    let comment = node(&qs, "Comment", "raw", "# Comment 🦀");
+    assert_eq!(cut(source, &qs, comment), "# Comment 🦀\r\n");
+    for name in ["SRC", "EXAMPLE"] {
+        let b = node(&qs, "DelimitedBlock", "name", name);
+        assert!(text(&qs, b, "blockError").contains("matching #+END_"));
+    }
+}
+
+#[test]
+fn checkbox_and_priority_cookies_follow_org_syntax() {
+    let source = "* [#Z9] Not a cookie\n- [-] In progress\n- [X] Done\n- [ ] Open\n* [#27] Numeric\n* [#65] Out of range\n";
+    let qs = quads(&lift(&fixture(DOC, source), DOC, NQUADS).unwrap());
+    let item = node(&qs, "ListItem", "text", "In progress");
+    assert_eq!(text(&qs, item, "checkboxState"), "partial");
+    assert!(!qs
+        .iter()
+        .any(|q| q.subject == *item && q.predicate.as_str() == format!("{NS}checked")));
+    node(&qs, "Heading", "text", "[#Z9] Not a cookie");
+    node(&qs, "Heading", "text", "[#65] Out of range");
+    let heading = node(&qs, "Heading", "text", "Numeric");
+    assert_eq!(text(&qs, heading, "priority"), "27");
+}
+
+#[test]
+fn a_bad_source_iri_only_echoes_a_short_prefix() {
+    let src = format!("not an iri {} private-tail", "🦀".repeat(1000));
+    let error = lift(&fixture(DOC, ""), &src, NQUADS).unwrap_err();
+    let Error::InvalidArgument { name, detail } = error else {
+        panic!("expected a typed refusal for src");
+    };
+    assert_eq!(name, "src");
+    assert!(detail.contains("not an iri") && detail.contains("not a valid IRI"));
+    assert!(!detail.contains("private-tail") && detail.chars().count() < 160);
+}
+
+#[test]
+fn source_lines_are_bounded_even_for_blank_files() {
+    use ikigai_org::lift::MAX_SOURCE_LINES;
+
+    let source = "\n".repeat(MAX_SOURCE_BYTES);
+    assert_invalid(
+        lift(&fixture(DOC, source), DOC, NQUADS).unwrap_err(),
+        "src",
+        &format!("source exceeds {MAX_SOURCE_LINES} lines"),
+    );
+
+    let at_limit = "\n".repeat(MAX_SOURCE_LINES);
+    let qs = quads(&lift(&fixture(DOC, at_limit), DOC, NQUADS).unwrap());
+    let doc = node(&qs, "Document", "source", DOC);
+    assert_eq!(text(&qs, doc, "lineCount"), MAX_SOURCE_LINES.to_string());
+    assert_eq!(qs.iter().filter(|q| rdf_type(q)).count(), 1);
 }

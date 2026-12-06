@@ -4,7 +4,7 @@ use chrono::{NaiveDate, NaiveTime};
 use ikigai_core::Result;
 use regex::Regex;
 
-use super::{Graph, Kind, Line};
+use super::Graph;
 
 static INLINE: LazyLock<Regex> = LazyLock::new(|| {
     // Keep bracket links first, so a timestamp or URI in a description does
@@ -35,10 +35,9 @@ pub(super) fn is_planning(line: &str) -> bool {
         return false;
     }
     let stamp = stamp.trim_start();
-    INLINE.captures(stamp).is_some_and(|c| {
-        c.name("stamp")
-            .is_some_and(|m| m.start() == 0 && date_time(m.as_str()).is_some())
-    })
+    INLINE
+        .captures(stamp)
+        .is_some_and(|c| c.name("stamp").is_some_and(|m| m.start() == 0))
 }
 
 struct Stamp {
@@ -47,21 +46,27 @@ struct Stamp {
     end: Option<NaiveTime>,
 }
 
-fn date_time(raw: &str) -> Option<Stamp> {
+type StampResult = std::result::Result<Stamp, &'static str>;
+
+fn date_time(raw: &str) -> StampResult {
     let mut words = raw[1..raw.len() - 1].split_whitespace();
-    let date = words.next()?.parse().ok()?;
-    let mut time = None;
-    let mut end = None;
-    let parse_time = |s: &str| NaiveTime::parse_from_str(s, "%H:%M").ok();
-    for word in words {
-        let (start, finish) = word.split_once('-').unwrap_or((word, ""));
-        if let Some(t) = parse_time(start) {
-            time = Some(t);
-            end = parse_time(finish);
-            break;
+    let date = words
+        .next()
+        .and_then(|word| word.parse().ok())
+        .ok_or("Unreadable timestamp date.")?;
+    let parse_time =
+        |s: &str| NaiveTime::parse_from_str(s, "%H:%M").map_err(|_| "Unreadable timestamp time.");
+    // A clock token contains a colon. Repeater and delay cookies do not.
+    let (time, end) = if let Some(word) = words.find(|word| word.contains(':')) {
+        if let Some((start, finish)) = word.split_once('-') {
+            (Some(parse_time(start)?), Some(parse_time(finish)?))
+        } else {
+            (Some(parse_time(word)?), None)
         }
-    }
-    Some(Stamp { date, time, end })
+    } else {
+        (None, None)
+    };
+    Ok(Stamp { date, time, end })
 }
 
 fn typed_value(
@@ -96,7 +101,7 @@ impl Inline<'_, '_> {
         Ok(node)
     }
 
-    fn scan(&mut self, raw: &str, planning: bool) -> Result<String> {
+    fn scan(&mut self, raw: &str, heading: Option<&str>) -> Result<String> {
         let mut last = 0;
         let mut text = String::new();
         for captures in INLINE.captures_iter(raw) {
@@ -126,26 +131,34 @@ impl Inline<'_, '_> {
                     text.push_str(target);
                     end = plain.start() + target.len();
                 }
-            } else {
-                if let Some((raw_stamp, stamp)) = captures
-                    .name("stamp")
-                    .and_then(|m| Some((m.as_str(), date_time(m.as_str())?)))
-                {
-                    let node = self.node("Timestamp", "timestamp")?;
-                    let kind = if planning {
-                        planning_kind(prefix).unwrap_or("plain")
-                    } else {
-                        "plain"
-                    };
-                    self.graph.text(&node, "kind", kind)?;
-                    self.graph.text(&node, "raw", whole.as_str())?;
-                    self.graph
-                        .boolean(&node, "active", raw_stamp.starts_with('<'))?;
-                    typed_value(self.graph, &node, "value", stamp.date, stamp.time)?;
-                    if let Some(end) = captures.name("end").and_then(|m| date_time(m.as_str())) {
-                        typed_value(self.graph, &node, "endValue", end.date, end.time)?;
-                    } else if let Some(end) = stamp.end {
-                        typed_value(self.graph, &node, "endValue", stamp.date, Some(end))?;
+            } else if let Some(raw_stamp) = captures.name("stamp") {
+                let node = self.node("Timestamp", "timestamp")?;
+                let kind = heading
+                    .and_then(|_| planning_kind(prefix))
+                    .unwrap_or("plain");
+                if let Some(heading) = heading.filter(|_| kind != "plain") {
+                    self.graph.reference(heading, "timestamp", &node)?;
+                }
+                self.graph.text(&node, "kind", kind)?;
+                self.graph.text(&node, "raw", whole.as_str())?;
+                self.graph
+                    .boolean(&node, "active", raw_stamp.as_str().starts_with('<'))?;
+                let stamp = date_time(raw_stamp.as_str());
+                let end = captures
+                    .name("end")
+                    .map(|m| date_time(m.as_str()))
+                    .transpose();
+                match (stamp, end) {
+                    (Err(error), _) | (_, Err(error)) => {
+                        self.graph.text(&node, "timestampError", error)?;
+                    }
+                    (Ok(stamp), Ok(end)) => {
+                        typed_value(self.graph, &node, "value", stamp.date, stamp.time)?;
+                        if let Some(end) = end {
+                            typed_value(self.graph, &node, "endValue", end.date, end.time)?;
+                        } else if let Some(end) = stamp.end {
+                            typed_value(self.graph, &node, "endValue", stamp.date, Some(end))?;
+                        }
                     }
                 }
                 text.push_str(whole.as_str());
@@ -187,7 +200,7 @@ pub(super) fn content(
     block: &str,
     path: &str,
     raw: &str,
-    planning: &[(Line<'_>, Kind<'_>)],
+    heading: Option<&str>,
 ) -> Result<()> {
     let mut inline = Inline {
         graph,
@@ -195,11 +208,7 @@ pub(super) fn content(
         path,
         index: 0,
     };
-    let text = inline.scan(raw, false)?;
+    let text = inline.scan(raw, heading)?;
     inline.graph.text(block, "raw", raw)?;
-    inline.graph.text(block, "text", &text)?;
-    for (line, _) in planning {
-        inline.scan(line.text, true)?;
-    }
-    Ok(())
+    inline.graph.text(block, "text", &text)
 }

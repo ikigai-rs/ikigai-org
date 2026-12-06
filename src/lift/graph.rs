@@ -6,6 +6,9 @@ use super::{invalid, MAX_GRAPH_BYTES, MAX_NODES, NS, TRIG};
 
 /// Serialize in traversal order, without relying on hash iteration or retaining
 /// every triple in memory. Both faces use the same RDF term syntax.
+/// Core's Turtle helpers do not serialize named graphs. Write N-Quads and
+/// TriG directly so the same bounded buffer serves both without adding a
+/// runtime RDF dependency.
 pub(super) struct Graph<'a> {
     document: &'a str,
     prefix: String,
@@ -122,7 +125,9 @@ fn graph_limit() -> ikigai_core::Error {
 }
 
 /// Encode all delimiters of a node IRI so that different document IRIs or
-/// drawn addresses cannot alias each other.
+/// drawn addresses cannot alias each other. This is the same byte encoding as
+/// `ikigai_fn::html::url_segment`, kept here to avoid an HTML dependency for a
+/// structural RDF endpoint.
 pub(super) fn escape(value: &str) -> String {
     let mut encoded = String::new();
     for b in value.bytes() {
@@ -135,7 +140,9 @@ pub(super) fn escape(value: &str) -> String {
     encoded
 }
 
-/// N-Quads and TriG both accept short double-quoted strings with these escapes.
+/// N-Quads and TriG both accept these escapes. Core's `escape_literal` and
+/// `turtle_literal` leave tabs and other controls such as ESC unescaped.
+/// Escape them here so the wire text carries no literal terminal controls.
 struct Quoted<'a>(&'a str);
 
 impl fmt::Display for Quoted<'_> {

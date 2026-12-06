@@ -20,6 +20,7 @@ pub const TRIG: &str = "application/trig";
 pub const MAX_DEPTH: usize = 64;
 pub const MAX_NODES: usize = 25_000;
 pub const MAX_SOURCE_BYTES: usize = 1024 * 1024;
+pub const MAX_SOURCE_LINES: usize = 65_536;
 pub const MAX_GRAPH_BYTES: usize = 32 * 1024 * 1024;
 const XSD_ANY_URI: &str = "http://www.w3.org/2001/XMLSchema#anyURI";
 const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
@@ -59,8 +60,12 @@ impl Endpoint for LiftEndpoint {
                 "urn:org:lift needs `src`, the resource IRI of an Org file",
             )
         })?;
-        let iri = Iri::parse(src)
-            .map_err(|e| invalid("src", format!("`{src}` is not a valid IRI: {e}")))?;
+        let iri = Iri::parse(src).map_err(|_| {
+            let mut chars = src.chars();
+            let prefix: String = chars.by_ref().take(64).collect();
+            let suffix = if chars.next().is_some() { "…" } else { "" };
+            invalid("src", format!("{prefix:?}{suffix} is not a valid IRI"))
+        })?;
         let media = match inv.optional_str("as")?.map(str::trim) {
             None | Some(NQUADS) => NQUADS,
             Some(TRIG) => TRIG,

@@ -965,10 +965,10 @@ impl Endpoint for AgendaEndpoint {
     }
 }
 
-/// Mount the agenda, structural lift, and structural vocabulary. The agenda reads
-/// the given org-file resources through the kernel. The lift takes its own `src`.
+/// Mount the agenda: `urn:org:agenda` and `urn:org:agenda:{period}`, reading
+/// the given org-file resources through the kernel.
 pub fn space(files: Vec<String>) -> EndpointSpace {
-    lift::lift_space()
+    EndpointSpace::new()
         .bind(
             Exact::new("urn:org:agenda"),
             AgendaEndpoint {
