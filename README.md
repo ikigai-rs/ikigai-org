@@ -1,6 +1,6 @@
 # ikigai-org
 
-The org-mode agenda and [TODO entries](#todo-entries) as ikigai ROC resources. `urn:org:agenda:{period}` (today ·
+The org-mode agenda, [TODO entries](#todo-entries), and [document structure](#document-structure) as ikigai ROC resources. `urn:org:agenda:{period}` (today ·
 tomorrow · week · month · year · month names · `YYYY-MM` · `YYYY-MM-DD` · an
 end-inclusive range `YYYY-MM-DD..YYYY-MM-DD`; bare = week) reads **date-fixed
 events** — headlines with active `<…>` timestamps, repeaters
@@ -23,6 +23,8 @@ Endpoint ids (for arrangement `door` declarations):
 | --- | --- |
 | `urn:org:agenda` (default week) | `org-agenda` |
 | `urn:org:agenda:{period}` | `org-agenda-period` |
+| `urn:org:lift` | `org-lift` |
+| `urn:org:vocabulary` | `org-vocabulary` |
 
 In 0.3.0, the explicit-period door changes from `org-agenda` to
 `org-agenda-period`; update arrangements selecting that door. Both ids follow
@@ -69,6 +71,75 @@ drop: every input is a binding, defaulted, or optional, and a test pins that.
 root space; `BODY-INPUTS` has nothing to probe, since no argument reads a body.
 `tests/todo.rs` walks the TODO doors over the real `ikigai-fs` endpoint, with no
 opt-outs, and pins the round trip, the conflicts and the capabilities by hand.
+
+## Document structure
+
+`urn:org:lift` lifts an Org file into RDF without assigning domain meaning. Mount it
+and its vocabulary with `ikigai_org::lift::lift_space()`. Hosts can compose that
+space with the agenda and TODO spaces. `ikigai_org::space(files)` still mounts
+only the agenda.
+
+```text
+source urn:org:lift src=urn:orgfile:projects.org
+source urn:org:lift src=urn:orgfile:projects.org as=application/trig
+source urn:org:vocabulary
+```
+
+`src` is required and must name a UTF-8 resource. The lift declares
+`urn:cap:fs:read:*` and reads the file through the kernel under the caller's
+capability. The file endpoint's access checks, golden threads, and expiry still
+apply. Links in the file are never followed. The default is `application/n-quads`.
+`application/trig` serves the same named graph in a different syntax. The graph
+uses the file's IRI as both its name and the document node. `urn:org:vocabulary`
+serves the `org:` terms as Turtle. These are structural faces only. Pass the graph
+to a separate mapping to interpret what a document is about.
+
+The graph includes text before the first heading, `#+KEY: value` lines, heading
+sections, paragraphs, comment and planning lines, nested list items, links, and
+property drawers. It marks
+ancestor and `FILETAGS` tags as inherited unless the heading itself carries that
+tag. It preserves TODO keywords, priority cookies, and all three checkbox states,
+including a partial checkbox (`[-]`). A heading's planning
+timestamps and plain timestamps in text are `xsd:date` or local `xsd:dateTime`
+literals. The graph preserves the written timestamps and any explicit range
+without expanding repeaters, assigning time zones, or interpreting the dates.
+An unreadable date or time keeps its original text and a `timestampError`
+instead of a typed value. Planning lines keep trailing text and their own ranges.
+Delimited blocks preserve their source. An unescaped heading line ends a block
+and starts a section. Write `,*` for a literal leading star in a source block.
+A block without a matching end line has a `blockError`. Bracket links and angle links retain
+their targets without resolving them. An unlabeled link uses its target as
+its text. Common plain links are recognized as well.
+
+Every node has an IRI. A heading uses the first nonempty `ID` in the drawer
+directly after its heading or planning lines, falling back to `CUSTOM_ID`.
+Distinct Org files never share node IRIs. A repeated explicit address gets a
+position-based IRI and an `addressError` rather than merging two headings. Other
+nodes use their positions, so inserting an earlier sibling can change their
+IRIs. `startChar` and `endChar` are zero-based Unicode scalar offsets into the
+original file, with the end exclusive and the line ending included, if present.
+An initial UTF-8 byte order mark counts as one character but is not Org syntax.
+A heading's range covers its title line, not its entire section. A list item's
+range also covers its nested content. A heading-like line with stars but no
+following space is retained with a `headingError`, its original text, and its
+range.
+
+The lift refuses a source over 1 MiB or 65,536 lines, nesting over 64 (heading
+level plus list nesting), a graph over 25,000 nodes, or a serialized answer over
+32 MiB. It checks lines and nesting iteratively before collecting parser rows
+and never returns a partial graph.
+
+The answer can hit its limit before the source does. The
+`ordinary_files_hit_the_serialized_size_limit_before_other_bounds` test uses
+`urn:orgfile:teams/projects.org` and 336-byte entries with a TODO heading, tag,
+scheduled date, two drawer properties, a linked paragraph, and two checkboxes.
+For that sample, one more entry than shown below exceeds the answer limit on
+each face. Different source IRIs and content change these thresholds.
+
+| Face | Largest sample (entries) | Source bytes | Answer bytes |
+| --- | ---: | ---: | ---: |
+| N-Quads | 1,676 | 563,136 | 33,551,304 |
+| TriG | 2,011 | 675,696 | 33,551,889 |
 
 ## TODO entries
 

@@ -1,0 +1,93 @@
+@prefix org:  <https://ikigai-rs.dev/ns/org#> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+<https://ikigai-rs.dev/ns/org> a <http://www.w3.org/2002/07/owl#Ontology> ;
+    rdfs:label "ikigai Org structure" ;
+    rdfs:comment "The structural graph of an Org document, served at urn:org:vocabulary." .
+
+org:Document a rdfs:Class ; rdfs:label "Document" ;
+    rdfs:comment "An Org file. Its source IRI names both the document and its graph." .
+org:Block a rdfs:Class ; rdfs:label "Block" .
+org:Heading a rdfs:Class ; rdfs:subClassOf org:Block ; rdfs:label "Heading" ;
+    rdfs:comment "A heading and the section it opens. Its own character range covers the heading line, not the section body." .
+org:Paragraph a rdfs:Class ; rdfs:subClassOf org:Block ; rdfs:label "Paragraph" .
+org:ListItem a rdfs:Class ; rdfs:subClassOf org:Block ; rdfs:label "List item" ;
+    rdfs:comment "A list item. The character range covers nested items, but the text is the item's own." .
+org:DelimitedBlock a rdfs:Class ; rdfs:subClassOf org:Block ; rdfs:label "Delimited block" ;
+    rdfs:comment "A BEGIN/END block. Its contents are preserved as source rather than interpreted." .
+org:Keyword a rdfs:Class ; rdfs:subClassOf org:Block ; rdfs:label "Keyword" ;
+    rdfs:comment "One #+KEY: value line." .
+org:PropertyDrawer a rdfs:Class ; rdfs:subClassOf org:Block ; rdfs:label "Property drawer" .
+org:Property a rdfs:Class ; rdfs:label "Property" ;
+    rdfs:comment "One key and value in a property drawer." .
+org:Tag a rdfs:Class ; rdfs:label "Tag" .
+org:Link a rdfs:Class ; rdfs:label "Link" .
+org:Timestamp a rdfs:Class ; rdfs:label "Timestamp" .
+
+org:source a rdf:Property ; rdfs:label "source" ; rdfs:domain org:Document ;
+    rdfs:comment "The resource the document's bytes were resolved from." .
+org:path a rdf:Property ; rdfs:label "path" ; rdfs:domain org:Document ; rdfs:range xsd:string ;
+    rdfs:comment "The source IRI as a string." .
+org:lineCount a rdf:Property ; rdfs:label "line count" ; rdfs:domain org:Document ; rdfs:range xsd:integer .
+org:document a rdf:Property ; rdfs:label "document" ; rdfs:range org:Document .
+org:parent a rdf:Property ; rdfs:label "parent" ;
+    rdfs:comment "The containing block, or the document for a top-level block." .
+org:section a rdf:Property ; rdfs:label "section" ; rdfs:range org:Heading ;
+    rdfs:comment "The nearest containing heading. For a heading this is the heading it nests under." .
+org:order a rdf:Property ; rdfs:label "order" ; rdfs:range xsd:integer ;
+    rdfs:comment "One-based document order for blocks and local order for properties and inline objects." .
+org:line a rdf:Property ; rdfs:label "line" ; rdfs:range xsd:integer ; rdfs:comment "One-based first line." .
+org:endLine a rdf:Property ; rdfs:label "end line" ; rdfs:range xsd:integer ; rdfs:comment "One-based last line." .
+org:startChar a rdf:Property ; rdfs:label "start character" ; rdfs:range xsd:integer ;
+    rdfs:comment "Zero-based inclusive Unicode scalar offset from the start of the original file." .
+org:endChar a rdf:Property ; rdfs:label "end character" ; rdfs:range xsd:integer ;
+    rdfs:comment "Zero-based exclusive Unicode scalar offset, including the last line ending when present." .
+
+org:keyword a rdf:Property ; rdfs:label "keyword" ; rdfs:range org:Keyword .
+org:drawer a rdf:Property ; rdfs:label "drawer" ; rdfs:range org:PropertyDrawer .
+org:property a rdf:Property ; rdfs:label "property" ; rdfs:range org:Property .
+org:key a rdf:Property ; rdfs:label "key" ; rdfs:range xsd:string .
+org:value a rdf:Property ; rdfs:label "value" ;
+    rdfs:comment "A property or keyword's value as text, or a timestamp's start as an xsd:date or local xsd:dateTime." .
+org:name a rdf:Property ; rdfs:label "name" ; rdfs:range xsd:string ;
+    rdfs:comment "The tag's name or the name in a delimited block's opening line." .
+org:text a rdf:Property ; rdfs:label "text" ; rdfs:range xsd:string ;
+    rdfs:comment "Inline text with whitespace collapsed. For links, the label or the target when there is no label." .
+org:raw a rdf:Property ; rdfs:label "raw" ; rdfs:range xsd:string ;
+    rdfs:comment "The source of a block's own inline content, the source of a delimited block or timestamp, or an explicit link label as written." .
+org:level a rdf:Property ; rdfs:label "level" ; rdfs:domain org:Heading ; rdfs:range xsd:integer .
+org:headingError a rdf:Property ; rdfs:label "heading error" ; rdfs:domain org:Heading ; rdfs:range xsd:string .
+org:addressError a rdf:Property ; rdfs:label "address error" ; rdfs:domain org:Heading ; rdfs:range xsd:string ;
+    rdfs:comment "A repeated explicit address. The heading uses a position-based address instead." .
+org:todoState a rdf:Property ; rdfs:label "TODO state" ; rdfs:domain org:Heading ; rdfs:range xsd:string .
+org:priority a rdf:Property ; rdfs:label "priority" ; rdfs:domain org:Heading ; rdfs:range xsd:string ;
+    rdfs:comment "The contents of a priority cookie, without its delimiters." .
+org:number a rdf:Property ; rdfs:label "item number" ; rdfs:domain org:ListItem ; rdfs:range xsd:integer .
+org:checked a rdf:Property ; rdfs:label "checked" ; rdfs:domain org:ListItem ; rdfs:range xsd:boolean .
+org:checkboxState a rdf:Property ; rdfs:label "checkbox state" ; rdfs:domain org:ListItem ; rdfs:range xsd:string ;
+    rdfs:comment "Checked, unchecked, or partial. Partial checkboxes do not have a boolean checked value." .
+org:tag a rdf:Property ; rdfs:label "tag" ; rdfs:domain org:Heading ; rdfs:range org:Tag .
+org:inherited a rdf:Property ; rdfs:label "inherited" ; rdfs:domain org:Tag ; rdfs:range xsd:boolean ;
+    rdfs:comment "True for a tag from an ancestor or a FILETAGS keyword unless the heading itself carries it." .
+org:block a rdf:Property ; rdfs:label "block" ; rdfs:range org:Block ;
+    rdfs:comment "The innermost block containing an inline object." .
+org:link a rdf:Property ; rdfs:label "link" ; rdfs:range org:Link .
+org:href a rdf:Property ; rdfs:label "href" ; rdfs:domain org:Link ; rdfs:range xsd:string ;
+    rdfs:comment "The link target as written, not resolved against a base." .
+org:timestamp a rdf:Property ; rdfs:label "timestamp" ; rdfs:range org:Timestamp .
+org:kind a rdf:Property ; rdfs:label "kind" ; rdfs:domain org:Timestamp ; rdfs:range xsd:string ;
+    rdfs:comment "One of scheduled, deadline, closed or plain." .
+org:active a rdf:Property ; rdfs:label "active" ; rdfs:domain org:Timestamp ; rdfs:range xsd:boolean ;
+    rdfs:comment "True for angle brackets and false for square brackets." .
+org:endValue a rdf:Property ; rdfs:label "end value" ; rdfs:domain org:Timestamp ;
+    rdfs:comment "The end of an explicit date or time range as an xsd:date or local xsd:dateTime." .
+
+org:Planning a rdfs:Class ; rdfs:subClassOf org:Block ; rdfs:label "Planning line" ;
+    rdfs:comment "A heading's planning line, including any trailing text. Planning timestamps are linked from both this block and the heading." .
+org:Comment a rdfs:Class ; rdfs:subClassOf org:Block ; rdfs:label "Comment line" ;
+    rdfs:comment "A standalone Org comment line preserved as source." .
+org:blockError a rdf:Property ; rdfs:label "block error" ; rdfs:domain org:DelimitedBlock ; rdfs:range xsd:string .
+org:timestampError a rdf:Property ; rdfs:label "timestamp error" ; rdfs:domain org:Timestamp ; rdfs:range xsd:string ;
+    rdfs:comment "An unreadable date or time. The original timestamp is retained without a typed value." .

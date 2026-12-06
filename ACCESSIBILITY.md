@@ -32,6 +32,10 @@ how to report a barrier. It is not a conformance claim. Adapted from the
   be written, each naming that input; no such bound file or `under` heading; two entries claiming
   one id; a file space with no conditional write.
 - **The Turtle entry graph** (`as=text/turtle`), which people read through other tools.
+- **The document graph** (`urn:org:lift` as N-Quads or TriG) and **its Turtle vocabulary**
+  (`urn:org:vocabulary`), which people read through other tools. A heading the lift cannot read
+  keeps its source range and a diagnostic in words. A refusal names the input at fault and,
+  for depth limits, states the limit and the line where it was exceeded.
 
 Not this repository's: the titles, locations and links, which are the org files' text as
 written (an open `TODO` keyword stays in the title on purpose; `DONE` is dropped); a TODO entry's
