@@ -23,7 +23,7 @@ impl<'a> Graph<'a> {
         let trig = media == TRIG;
         Self {
             document,
-            prefix: format!("urn:org:node:{}:", escape(document)),
+            prefix: format!("urn:org:node:document:{}:path:", escape(document)),
             trig,
             output: if trig {
                 format!("<{document}> {{\n")

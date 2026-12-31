@@ -111,7 +111,8 @@ A block without a matching end line has a `blockError`. Bracket links and angle 
 their targets without resolving them. An unlabeled link uses its target as
 its text. Common plain links are recognized as well.
 
-Every node has an IRI. A heading uses the first nonempty `ID` in the drawer
+Every node has an IRI, `urn:org:node:document:{document}:path:{path}`, where the
+document is the source IRI, percent-encoded. For its path, a heading uses the first nonempty `ID` in the drawer
 directly after its heading or planning lines, falling back to `CUSTOM_ID`.
 Distinct Org files never share node IRIs. A repeated explicit address gets a
 position-based IRI and an `addressError` rather than merging two headings. Other
@@ -138,8 +139,8 @@ each face. Different source IRIs and content change these thresholds.
 
 | Face | Largest sample (entries) | Source bytes | Answer bytes |
 | --- | ---: | ---: | ---: |
-| N-Quads | 1,676 | 563,136 | 33,551,304 |
-| TriG | 2,011 | 675,696 | 33,551,889 |
+| N-Quads | 1,536 | 516,096 | 33,533,607 |
+| TriG | 1,814 | 609,504 | 33,553,225 |
 
 ## TODO entries
 

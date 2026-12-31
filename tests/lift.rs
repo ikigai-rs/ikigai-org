@@ -393,6 +393,18 @@ fn explicit_addresses_survive_moves_and_duplicate_ids_do_not_alias() {
     let b = quads(&lift(&fixture(DOC, edited), DOC, NQUADS).unwrap());
     let original = node(&b, "Heading", "text", "Original");
     assert_eq!(node(&a, "Heading", "text", "Original"), original);
+    // Each part of a node's name has a key; the document's is percent-encoded.
+    let named = |path: &str| {
+        let document: String = DOC
+            .bytes()
+            .map(|b| match b {
+                b if b.is_ascii_alphanumeric() || b"-._~".contains(&b) => char::from(b).to_string(),
+                b => format!("%{b:02X}"),
+            })
+            .collect();
+        format!("urn:org:node:document:{document}:path:{path}")
+    };
+    assert_eq!(original.to_string(), format!("<{}>", named("id/stable")));
     let copy = node(&b, "Heading", "text", "Copy");
     assert_ne!(copy, original);
     assert!(text(&b, copy, "addressError").contains("repeats an ID"));
@@ -638,7 +650,7 @@ fn ordinary_files_hit_the_serialized_size_limit_before_other_bounds() {
     use ikigai_org::lift::MAX_GRAPH_BYTES;
 
     // One document node and eleven nodes per entry in this sample.
-    for (face, entries) in [(NQUADS, 1676), (TRIG, 2011)] {
+    for (face, entries) in [(NQUADS, 1536), (TRIG, 1814)] {
         let source = ordinary_source(entries);
         let answer = lift(&fixture(ORDINARY_DOC, &source), ORDINARY_DOC, face).unwrap();
         assert!(answer.bytes.len() <= MAX_GRAPH_BYTES);
