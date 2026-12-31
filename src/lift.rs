@@ -105,15 +105,22 @@ impl Endpoint for LiftEndpoint {
             .verb(Verb::Source)
             .verb(Verb::Meta)
             .requires(crate::todo::FS_READ)
+            // `src` stays required although `content` may stand in for it: a pipe fills the one
+            // required input, and would be refused as ambiguous if both were optional.
             .input(
                 ArgSpec::new("src")
-                    .summary("a resource IRI read through the kernel, or an Org document by value")
-                    .class(XSD_STRING)
-                    .optional(),
+                    .summary(
+                        "a resource IRI read through the kernel, or the Org document itself: pipe \
+                         it in. One token shaped like an absolute IRI is read as a reference; pass \
+                         `content=` to force by-value.",
+                    )
+                    .class(XSD_STRING),
             )
             .input(
                 ArgSpec::new("content")
-                    .summary("piped Org document by value, used when src is absent")
+                    .summary(
+                        "the Org document by value; `src` takes precedence when both are given",
+                    )
                     .class(XSD_STRING)
                     .optional(),
             )

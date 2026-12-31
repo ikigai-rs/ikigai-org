@@ -87,8 +87,8 @@ source urn:org:vocabulary
 
 `src` accepts a UTF-8 resource IRI or an Org document by value. A single token
 with a URI scheme and no whitespace is treated as an IRI, as in `ikigai-markdown`;
-other values are documents. Use `content` for an explicitly by-value document,
-including a pipe, when its whole text looks like an IRI. `src` takes precedence.
+other values are documents. A piped document arrives in `src`. Use `content` for a
+document whose whole text looks like an IRI. `src` takes precedence.
 For a referenced resource the graph and document node use its IRI. A by-value
 document uses `urn:org:doc:anonymous` for both; different anonymous documents
 therefore share node names and should not be combined as though they were distinct
@@ -132,9 +132,10 @@ IRIs. `startChar` and `endChar` are zero-based Unicode scalar offsets into the
 original file, with the end exclusive and the line ending included, if present.
 An initial UTF-8 byte order mark counts as one character but is not Org syntax.
 A heading's range covers its title line, not its entire section. A list item's
-range also covers its nested content. A line of only stars is paragraph text. A heading-like line with stars followed
-by whitespace other than a space is retained with a `headingError`, its original
-text, and its range; `*Heading` remains text.
+range also covers its nested content. A line of only stars is paragraph text. A
+heading-like line with stars followed by whitespace other than a space is
+retained with a `headingError`, its original text, and its range; `*Heading`
+remains text.
 
 The lift refuses a source over 1 MiB or 65,536 lines, nesting over 64 (heading
 level plus list nesting), a graph over 25,000 nodes, or a serialized answer over
@@ -170,7 +171,6 @@ both faces sequentially (`/usr/bin/time -v`, Linux); that is a whole-process pea
 not a per-request allocation guarantee. The output buffer alone must hold about
 65.1 MiB for this N-Quads sample, versus the present 32 MiB ceiling; allocator
 growth, parser data, concurrent requests and cached answers can cost more.
-
 
 ## TODO entries
 

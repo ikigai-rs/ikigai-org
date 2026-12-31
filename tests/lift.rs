@@ -872,6 +872,24 @@ fn document_by_value_and_piped_content_are_lifted() {
     }
 }
 
+/// A pipe fills the one required input of the Source action, so there must be exactly one.
+#[test]
+fn a_pipe_has_one_input_to_fill() {
+    let kernel = compose(EndpointSpace::new());
+    let contract = kernel
+        .describe(&ikigai_core::Iri::parse(LIFT_IRI).unwrap())
+        .unwrap();
+    let required: Vec<_> = contract
+        .action_specs()
+        .into_iter()
+        .filter(|a| a.verb == Verb::Source)
+        .flat_map(|a| a.inputs)
+        .filter(|i| i.required)
+        .map(|i| i.name)
+        .collect();
+    assert_eq!(required, ["src"]);
+}
+
 #[test]
 fn content_is_explicitly_by_value_even_when_it_looks_like_an_iri() {
     let kernel = compose(EndpointSpace::new());
