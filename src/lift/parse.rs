@@ -70,7 +70,7 @@ fn headline(text: &str) -> Option<Heading<'_>> {
     }
     if let Some(title) = rest.strip_prefix(' ') {
         Some((level, Some(title)))
-    } else if rest.is_empty() || rest.starts_with(char::is_whitespace) {
+    } else if !rest.is_empty() && rest.starts_with(char::is_whitespace) {
         // An apparent heading without the required space is not silently lost.
         // A word like *emphasis*, however, is ordinary body text.
         Some((level, None))
@@ -410,7 +410,7 @@ fn is_paragraph(line: Line<'_>, kind: Kind<'_>) -> bool {
         && !line.text.trim().eq_ignore_ascii_case(":PROPERTIES:")
 }
 
-pub(super) fn lift(source: &str, document: &str, media: &str) -> Result<Vec<u8>> {
+pub(super) fn lift(source: &str, document: &str, media: &str, has_source: bool) -> Result<Vec<u8>> {
     preflight(source)?;
     let rows: Vec<_> = lex(source).collect();
     let mut states = HashSet::new();
@@ -439,8 +439,10 @@ pub(super) fn lift(source: &str, document: &str, media: &str) -> Result<Vec<u8>>
 
     let mut graph = Graph::new(document, media);
     graph.class(document, "Document")?;
-    graph.reference(document, "source", document)?;
-    graph.text(document, "path", document)?;
+    if has_source {
+        graph.reference(document, "source", document)?;
+        graph.text(document, "path", document)?;
+    }
     graph.integer(document, "lineCount", rows.len())?;
 
     let mut root = Frame::new(document.to_owned(), "p".to_owned());

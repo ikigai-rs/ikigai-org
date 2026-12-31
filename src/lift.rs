@@ -22,7 +22,6 @@ pub const MAX_NODES: usize = 25_000;
 pub const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 pub const MAX_SOURCE_LINES: usize = 65_536;
 pub const MAX_GRAPH_BYTES: usize = 32 * 1024 * 1024;
-const XSD_ANY_URI: &str = "http://www.w3.org/2001/XMLSchema#anyURI";
 const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 
 /// Mount just the structural lift and its vocabulary, without the agenda or TODO endpoints.
@@ -54,18 +53,12 @@ struct LiftEndpoint;
 #[async_trait]
 impl Endpoint for LiftEndpoint {
     async fn invoke(&self, inv: &Invocation<'_>) -> Result<Representation> {
-        let src = inv.optional_str("src")?.ok_or_else(|| {
-            invalid(
-                "src",
-                "urn:org:lift needs `src`, the resource IRI of an Org file",
-            )
-        })?;
-        let iri = Iri::parse(src).map_err(|_| {
-            let mut chars = src.chars();
-            let prefix: String = chars.by_ref().take(64).collect();
-            let suffix = if chars.next().is_some() { "…" } else { "" };
-            invalid("src", format!("{prefix:?}{suffix} is not a valid IRI"))
-        })?;
+        let (src, may_reference) = match inv.optional_str("src")? {
+            Some(src) => (src, true),
+            None => (inv.optional_str("content")?.ok_or_else(|| {
+                invalid("src", "urn:org:lift needs `src` (a resource IRI or Org document) or piped content")
+            })?, false),
+        };
         let media = match inv.optional_str("as")?.map(str::trim) {
             None | Some(NQUADS) => NQUADS,
             Some(TRIG) => TRIG,
@@ -76,9 +69,19 @@ impl Endpoint for LiftEndpoint {
                 ));
             }
         };
-        // The read inherits the caller's authority, the file endpoint's own gate,
-        // and the file's expiry and golden threads. Never read links or use the clock.
-        let bytes = inv.source(&iri).await?.bytes;
+        // A referenced source inherits the caller's authority, expiry and threads.
+        let (bytes, document) = if may_reference && is_reference(src) {
+            let iri = Iri::parse(src).map_err(|_| {
+                let mut chars = src.chars();
+                let prefix: String = chars.by_ref().take(64).collect();
+                let suffix = if chars.next().is_some() { "…" } else { "" };
+                invalid("src", format!("{prefix:?}{suffix} is not a valid IRI"))
+            })?;
+            let bytes = inv.source(&iri).await?.bytes;
+            (bytes, iri.to_string())
+        } else {
+            (src.as_bytes().to_vec(), "urn:org:doc:anonymous".to_string())
+        };
         if bytes.len() > MAX_SOURCE_BYTES {
             return Err(invalid(
                 "src",
@@ -87,7 +90,7 @@ impl Endpoint for LiftEndpoint {
         }
         let source = std::str::from_utf8(&bytes)
             .map_err(|e| invalid("src", format!("src is not valid UTF-8: {e}")))?;
-        let graph = parse::lift(source, iri.as_str(), media)?;
+        let graph = parse::lift(source, &document, media, may_reference && is_reference(src))?;
         Ok(Representation::new(ReprType::new(media), graph).cacheable())
     }
 
@@ -102,10 +105,24 @@ impl Endpoint for LiftEndpoint {
             .verb(Verb::Source)
             .verb(Verb::Meta)
             .requires(crate::todo::FS_READ)
+            // `src` stays required although `content` may stand in for it: a pipe fills the one
+            // required input, and would be refused as ambiguous if both were optional.
             .input(
                 ArgSpec::new("src")
-                    .summary("the Org file's resource IRI, read through the kernel")
-                    .class(XSD_ANY_URI),
+                    .summary(
+                        "a resource IRI read through the kernel, or the Org document itself: pipe \
+                         it in. One token shaped like an absolute IRI is read as a reference; pass \
+                         `content=` to force by-value.",
+                    )
+                    .class(XSD_STRING),
+            )
+            .input(
+                ArgSpec::new("content")
+                    .summary(
+                        "the Org document by value; `src` takes precedence when both are given",
+                    )
+                    .class(XSD_STRING)
+                    .optional(),
             )
             .input(
                 ArgSpec::new("as")
@@ -125,4 +142,17 @@ fn invalid(name: &str, detail: impl Into<String>) -> Error {
         name: name.into(),
         detail: detail.into(),
     }
+}
+
+// Match ikigai-markdown: one whitespace-free token with a URI scheme is a reference.
+fn is_reference(value: &str) -> bool {
+    let Some((scheme, rest)) = value.split_once(':') else {
+        return false;
+    };
+    !rest.is_empty()
+        && !value.chars().any(char::is_whitespace)
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
