@@ -85,14 +85,25 @@ source urn:org:lift src=urn:orgfile:projects.org as=application/trig
 source urn:org:vocabulary
 ```
 
-`src` is required and must name a UTF-8 resource. The lift declares
-`urn:cap:fs:read:*` and reads the file through the kernel under the caller's
-capability. The file endpoint's access checks, golden threads, and expiry still
-apply. Links in the file are never followed. The default is `application/n-quads`.
-`application/trig` serves the same named graph in a different syntax. The graph
-uses the file's IRI as both its name and the document node. `urn:org:vocabulary`
-serves the `org:` terms as Turtle. These are structural faces only. Pass the graph
-to a separate mapping to interpret what a document is about.
+`src` accepts a UTF-8 resource IRI or an Org document by value. A single token
+with a URI scheme and no whitespace is treated as an IRI, as in `ikigai-markdown`;
+other values are documents. Use `content` for an explicitly by-value document,
+including a pipe, when its whole text looks like an IRI. `src` takes precedence.
+For a referenced resource the graph and document node use its IRI. A by-value
+document uses `urn:org:doc:anonymous` for both; different anonymous documents
+therefore share node names and should not be combined as though they were distinct
+sources. Anonymous documents have no `org:source` or `org:path` claim.
+
+The lift declares `urn:cap:fs:read:*`, including for by-value input. A resource
+is read through the kernel under the caller's capability; its own access checks,
+golden threads, and expiry still apply. Without the declaration a caller with no
+grants would see the lift in `urn:kernel:actions` and could call it with a document,
+although an IRI read would still face the source's gate. Whether the action should
+be advertised to such callers remains open; the declaration is unchanged. Links
+in the file are never followed. The default is `application/n-quads`;
+`application/trig` serves the same graph in another syntax. `urn:org:vocabulary`
+serves the `org:` terms as Turtle. Pass the graph to a separate mapping to
+interpret what a document is about.
 
 The graph includes text before the first heading, `#+KEY: value` lines, heading
 sections, paragraphs, comment and planning lines, nested list items, links, and
@@ -114,16 +125,16 @@ its text. Common plain links are recognized as well.
 Every node has an IRI, `urn:org:node:document:{document}:path:{path}`, where the
 document is the source IRI, percent-encoded. For its path, a heading uses the first nonempty `ID` in the drawer
 directly after its heading or planning lines, falling back to `CUSTOM_ID`.
-Distinct Org files never share node IRIs. A repeated explicit address gets a
+Distinct source IRIs never share node IRIs. A repeated explicit address gets a
 position-based IRI and an `addressError` rather than merging two headings. Other
 nodes use their positions, so inserting an earlier sibling can change their
 IRIs. `startChar` and `endChar` are zero-based Unicode scalar offsets into the
 original file, with the end exclusive and the line ending included, if present.
 An initial UTF-8 byte order mark counts as one character but is not Org syntax.
 A heading's range covers its title line, not its entire section. A list item's
-range also covers its nested content. A heading-like line with stars but no
-following space is retained with a `headingError`, its original text, and its
-range.
+range also covers its nested content. A line of only stars is paragraph text. A heading-like line with stars followed
+by whitespace other than a space is retained with a `headingError`, its original
+text, and its range; `*Heading` remains text.
 
 The lift refuses a source over 1 MiB or 65,536 lines, nesting over 64 (heading
 level plus list nesting), a graph over 25,000 nodes, or a serialized answer over
@@ -141,6 +152,25 @@ each face. Different source IRIs and content change these thresholds.
 | --- | ---: | ---: | ---: |
 | N-Quads | 1,536 | 516,096 | 33,533,607 |
 | TriG | 1,814 | 609,504 | 33,553,225 |
+
+For a size experiment, the same fixture was extended to 3,120 entries and padded
+to exactly 1,048,576 bytes. With the node and answer limits temporarily raised
+for the experiment, it produced 34,321 nodes and 336,964 statements: N-Quads
+was 68,255,829 bytes and TriG 57,809,982 bytes. In N-Quads, subjects took
+26,201,192 bytes, predicates 12,913,841, objects 16,336,164, repeated graph names
+10,782,848, and separators 2,021,784. Long repeated node IRIs and vocabulary
+IRIs account for much of the expansion. Results depend on content and source IRI.
+
+For this sample, the smallest straightforward change is to raise **both** limits:
+25,000 nodes is also too small. For example, 35,000 nodes and 66 MiB serialized
+bytes admit this fixture in both faces; they do not guarantee every 1 MiB Org
+file will fit. The current bounds are unchanged. An experimental debug test run
+with 40,000 nodes and 80 MiB answer bounds peaked at 86,036 KiB RSS while producing
+both faces sequentially (`/usr/bin/time -v`, Linux); that is a whole-process peak,
+not a per-request allocation guarantee. The output buffer alone must hold about
+65.1 MiB for this N-Quads sample, versus the present 32 MiB ceiling; allocator
+growth, parser data, concurrent requests and cached answers can cost more.
+
 
 ## TODO entries
 

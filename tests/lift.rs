@@ -439,11 +439,6 @@ fn the_lift_refuses_missing_or_invalid_arguments_and_bad_file_bytes() {
     let bad = |args: &[(&str, &str)]| issue(&kernel, request(LIFT_IRI, args), &root).unwrap_err();
     assert_invalid(bad(&[]), "src", "needs `src`");
     assert_invalid(
-        bad(&[("src", "a relative file.org")]),
-        "src",
-        "not a valid IRI",
-    );
-    assert_invalid(
         bad(&[("src", DOC), ("as", "text/html")]),
         "as",
         "expected application/n-quads or application/trig",
@@ -821,13 +816,13 @@ fn checkbox_and_priority_cookies_follow_org_syntax() {
 
 #[test]
 fn a_bad_source_iri_only_echoes_a_short_prefix() {
-    let src = format!("not an iri {} private-tail", "🦀".repeat(1000));
+    let src = format!("urn:bad:%{}private-tail", "x".repeat(1000));
     let error = lift(&fixture(DOC, ""), &src, NQUADS).unwrap_err();
     let Error::InvalidArgument { name, detail } = error else {
         panic!("expected a typed refusal for src");
     };
     assert_eq!(name, "src");
-    assert!(detail.contains("not an iri") && detail.contains("not a valid IRI"));
+    assert!(detail.contains("urn:bad:%") && detail.contains("not a valid IRI"));
     assert!(!detail.contains("private-tail") && detail.chars().count() < 160);
 }
 
@@ -847,4 +842,98 @@ fn source_lines_are_bounded_even_for_blank_files() {
     let doc = node(&qs, "Document", "source", DOC);
     assert_eq!(text(&qs, doc, "lineCount"), MAX_SOURCE_LINES.to_string());
     assert_eq!(qs.iter().filter(|q| rdf_type(q)).count(), 1);
+}
+
+#[test]
+fn stars_alone_are_a_paragraph() {
+    let source = "before\n*****\nafter\n\n*Heading\n";
+    let qs = quads(&lift(&fixture(DOC, source), DOC, NQUADS).unwrap());
+    node(&qs, "Paragraph", "raw", "before\n*****\nafter");
+    node(&qs, "Paragraph", "text", "*Heading");
+    assert!(!qs.iter().any(|q| belongs(q, "Heading")));
+}
+
+#[test]
+fn document_by_value_and_piped_content_are_lifted() {
+    let kernel = compose(EndpointSpace::new());
+    for args in [
+        &[("src", "* Inline\n")][..],
+        &[("content", "* Inline\n")][..],
+    ] {
+        let result = issue(&kernel, request(LIFT_IRI, args), &Capability::root()).unwrap();
+        let qs = quads(&result);
+        node(&qs, "Heading", "text", "Inline");
+        assert!(!qs
+            .iter()
+            .any(|q| q.predicate.as_str() == format!("{NS}source")
+                || q.predicate.as_str() == format!("{NS}path")));
+        assert!(qs.iter().all(|q| q.graph_name.as_ref()
+            == GraphNameRef::NamedNode(NamedNodeRef::new_unchecked("urn:org:doc:anonymous"))));
+    }
+}
+
+#[test]
+fn content_is_explicitly_by_value_even_when_it_looks_like_an_iri() {
+    let kernel = compose(EndpointSpace::new());
+    let result = issue(
+        &kernel,
+        request(LIFT_IRI, &[("content", "urn:example:text")]),
+        &Capability::root(),
+    )
+    .unwrap();
+    node(&quads(&result), "Paragraph", "raw", "urn:example:text");
+    assert!(matches!(
+        issue(
+            &kernel,
+            request(LIFT_IRI, &[("src", "urn:example:text")]),
+            &Capability::root()
+        ),
+        Err(Error::Unresolved(_))
+    ));
+}
+
+#[test]
+fn action_listing_and_call_depend_on_the_declared_gate() {
+    let no_grants = Capability::scoped([] as [&str; 0]);
+    let current = compose(EndpointSpace::new());
+    let list = |kernel: &Kernel| {
+        String::from_utf8(
+            issue(kernel, request("urn:kernel:actions", &[]), &no_grants)
+                .unwrap()
+                .bytes,
+        )
+        .unwrap()
+    };
+    assert!(!list(&current).contains(LIFT_IRI));
+    assert!(matches!(
+        issue(
+            &current,
+            request(LIFT_IRI, &[("src", "* Inline\n")]),
+            &no_grants
+        ),
+        Err(Error::Denied(_))
+    ));
+
+    // Model the same action without its declared gate, to observe kernel selection.
+    let unguarded = Kernel::new(Arc::new(
+        EndpointSpace::new().bind(
+            Exact::new(LIFT_IRI),
+            FnEndpoint::new(LIFT_ID, |_: &Invocation<'_>| {
+                Ok(Representation::new(ReprType::new("text/plain"), Vec::new()))
+            })
+            .with_description(
+                Description::new(LIFT_ID)
+                    .verb(Verb::Source)
+                    .input(ikigai_core::ArgSpec::new("src"))
+                    .output(NQUADS),
+            ),
+        ),
+    ));
+    assert!(list(&unguarded).contains(LIFT_IRI));
+    issue(
+        &unguarded,
+        request(LIFT_IRI, &[("src", "* Inline\n")]),
+        &no_grants,
+    )
+    .unwrap();
 }
