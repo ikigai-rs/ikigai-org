@@ -159,7 +159,7 @@ impl Keywords {
 }
 
 /// The value of a `#+TODO:` line (or its older spellings `#+SEQ_TODO:`, `#+TYP_TODO:`).
-fn keyword_line(line: &str) -> Option<&str> {
+pub(crate) fn keyword_line(line: &str) -> Option<&str> {
     let (key, value) = line.trim_start().strip_prefix("#+")?.split_once(':')?;
     ["TODO", "SEQ_TODO", "TYP_TODO"]
         .iter()
@@ -208,7 +208,7 @@ fn heading<'a>(text: &'a str, keywords: &Keywords) -> Heading<'a> {
 }
 
 /// The tags in a `:a:b:` token, or `None` when it is not one.
-fn tag_group(token: &str) -> Option<Vec<&str>> {
+pub(crate) fn tag_group(token: &str) -> Option<Vec<&str>> {
     let inner = token.strip_prefix(':')?.strip_suffix(':')?;
     let tags: Vec<&str> = inner.split(':').collect();
     tags.iter().all(|t| is_tag(t)).then_some(tags)

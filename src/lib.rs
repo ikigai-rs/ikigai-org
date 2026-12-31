@@ -52,6 +52,7 @@ use ikigai_core::{
 };
 use std::collections::HashSet;
 
+pub mod lift;
 pub mod todo;
 pub use todo::{todo_entries, todo_space, TodoEntry, TodoFile};
 
